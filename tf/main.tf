@@ -11,11 +11,41 @@ locals {
   }
 }
 
-resource "proxmox_network_linux_bridge" "rl_env" {
-  node_name = local.node_name
-  name      = "vmbr2304"
-  address   = "${local.gateway}/24"
-  comment   = "RL environment, isolated from the LAN"
+# Trap: Proxmox keeps SDN changes pending until they are applied. This applies them after a destroy.
+# Source: https://registry.terraform.io/providers/bpg/proxmox/latest/docs/resources/sdn_applier
+resource "proxmox_sdn_applier" "finalizer" {}
+
+resource "proxmox_sdn_zone_simple" "rl_env" {
+  id         = "rlenv"
+  nodes      = [local.node_name]
+  depends_on = [proxmox_sdn_applier.finalizer]
+}
+
+resource "proxmox_sdn_vnet" "rl_env" {
+  id         = "vmbr2304"
+  zone       = proxmox_sdn_zone_simple.rl_env.id
+  alias      = "RL environment"
+  depends_on = [proxmox_sdn_applier.finalizer]
+}
+
+resource "proxmox_sdn_subnet" "rl_env" {
+  vnet       = proxmox_sdn_vnet.rl_env.id
+  cidr       = "10.23.4.0/24"
+  gateway    = local.gateway
+  snat       = true
+  depends_on = [proxmox_sdn_applier.finalizer]
+}
+
+resource "proxmox_sdn_applier" "rl_env" {
+  depends_on = [proxmox_sdn_subnet.rl_env]
+
+  lifecycle {
+    replace_triggered_by = [
+      proxmox_sdn_zone_simple.rl_env,
+      proxmox_sdn_vnet.rl_env,
+      proxmox_sdn_subnet.rl_env,
+    ]
+  }
 }
 
 resource "proxmox_download_file" "ubuntu_2404" {
@@ -78,7 +108,7 @@ resource "proxmox_virtual_environment_vm" "ubuntu" {
   }
 
   network_device {
-    bridge = proxmox_network_linux_bridge.rl_env.name
+    bridge = proxmox_sdn_vnet.rl_env.id
   }
 
   operating_system {
@@ -86,6 +116,8 @@ resource "proxmox_virtual_environment_vm" "ubuntu" {
   }
 
   serial_device {}
+
+  depends_on = [proxmox_sdn_applier.rl_env]
 }
 
 output "vm_ips" {
