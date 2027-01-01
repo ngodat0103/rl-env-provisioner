@@ -1,0 +1,12 @@
+---
+kube_version: 1.35.12
+kube_network_plugin: cilium
+# Trap: Kubespray stops if this is not root when Cilium is used.
+# Source: kubespray/docs/CNI/cilium.md
+kube_owner: root
+kube_proxy_remove: true
+cilium_kube_proxy_replacement: true
+cilium_enable_bpf_masquerade: true
+cilium_enable_hubble: true
+kubeadm_certificate_key: "{{ lookup('password', credentials_dir + '/kubeadm_certificate_key.creds length=64 chars=hexdigits') | lower }}"
+kubeconfig_localhost: true
