@@ -4,6 +4,9 @@ locals {
   memory    = 4096
   disk_size = 50
 
+  red_gateway = "203.0.113.1"
+  kali_ip     = "203.0.113.10"
+
   vms = {
     ubuntu-0 = { ip = "10.23.4.10", cores = 2, tags = ["kubernetes-master", "rl-env"] }
     ubuntu-1 = { ip = "10.23.4.11", cores = 4, tags = ["kubernetes-worker", "rl-env"] }
@@ -123,3 +126,145 @@ resource "proxmox_virtual_environment_vm" "ubuntu" {
 output "vm_ips" {
   value = { for name, vm in local.vms : name => vm.ip }
 }
+
+
+### Attacker emulator environment
+
+
+resource "proxmox_sdn_zone_simple" "red" {
+  id         = "redzone"
+  nodes      = [local.node_name]
+  depends_on = [proxmox_sdn_applier.finalizer]
+}
+
+resource "proxmox_sdn_vnet" "red" {
+  id         = "rednet"
+  zone       = proxmox_sdn_zone_simple.red.id
+  alias      = "Red zone"
+  depends_on = [proxmox_sdn_applier.finalizer]
+}
+
+# 203.0.113.0/24 is reserved for documentation (RFC 5737), so it looks public but is never routed.
+resource "proxmox_sdn_subnet" "red" {
+  vnet       = proxmox_sdn_vnet.red.id
+  cidr       = "203.0.113.0/24"
+  gateway    = local.red_gateway
+  snat       = true
+  depends_on = [proxmox_sdn_applier.finalizer]
+}
+
+resource "proxmox_sdn_applier" "red" {
+  depends_on = [proxmox_sdn_subnet.red]
+
+  lifecycle {
+    replace_triggered_by = [
+      proxmox_sdn_zone_simple.red,
+      proxmox_sdn_vnet.red,
+      proxmox_sdn_subnet.red,
+    ]
+  }
+}
+
+resource "proxmox_download_file" "kali" {
+  node_name          = local.node_name
+  datastore_id       = "local"
+  content_type       = "iso"
+  file_name          = "kali-linux-2026.4-installer-amd64.iso"
+  url                = "https://kali.download/base-images/kali-2026.4/kali-linux-2026.4-installer-amd64.iso"
+  checksum           = "d5adef136e9d94ab207dd4d12418907b839692ceb759516cd2eeb65bef7da56e"
+  checksum_algorithm = "sha256"
+  overwrite          = false
+  upload_timeout     = 3600
+}
+
+resource "proxmox_virtual_environment_vm" "kali" {
+  name            = "kali-0"
+  description     = "Attacker VM for testing the defense agent. Expected tools: ARTEX, MITRE Caldera. IP: ${local.kali_ip}"
+  node_name       = local.node_name
+  tags            = ["attacker", "red-zone"]
+  on_boot         = false
+  stop_on_destroy = true
+  boot_order      = ["virtio0", "ide3"]
+
+  cpu {
+    cores = 4
+    type  = "host"
+  }
+  memory {
+    dedicated = 8192
+    floating  = 0
+  }
+  disk {
+    datastore_id = "local-lvm"
+    interface    = "virtio0"
+    size         = 120
+    iothread     = false
+  }
+  cdrom {
+    file_id   = proxmox_download_file.kali.id
+    interface = "ide3"
+  }
+  network_device {
+    bridge   = proxmox_sdn_vnet.red.id
+    firewall = true
+  }
+  vga {
+    type   = "qxl" # SPICE, for copy and paste with the workstation
+    memory = 32
+  }
+  operating_system {
+    type = "l26"
+  }
+
+  depends_on = [proxmox_sdn_applier.red]
+}
+
+# Isolation for kali-0. Uncomment and apply when its tools are ready.
+#
+# # VM firewalls do nothing while the datacenter firewall is off. Skip this resource if it is already on.
+# # ACCEPT keeps the Proxmox host reachable as it is today; the default is DROP.
+# resource "proxmox_virtual_environment_cluster_firewall" "this" {
+#   enabled       = true
+#   input_policy  = "ACCEPT"
+#   output_policy = "ACCEPT"
+# }
+#
+# resource "proxmox_virtual_environment_firewall_options" "kali" {
+#   node_name     = local.node_name
+#   vm_id         = proxmox_virtual_environment_vm.kali.vm_id
+#   enabled       = true
+#   input_policy  = "DROP"
+#   output_policy = "DROP"
+#   depends_on    = [proxmox_virtual_environment_firewall_rules.kali]
+# }
+#
+# resource "proxmox_virtual_environment_firewall_rules" "kali" {
+#   node_name = local.node_name
+#   vm_id     = proxmox_virtual_environment_vm.kali.vm_id
+#
+#   # Trap: 10.23.4.1 is the Proxmox host itself, so this must come before the subnet rule.
+#   rule {
+#     type    = "out"
+#     action  = "DROP"
+#     dest    = local.gateway
+#     comment = "Block the Proxmox host"
+#   }
+#   rule {
+#     type    = "out"
+#     action  = "ACCEPT"
+#     dest    = "10.23.4.0/24"
+#     comment = "Attack the cluster"
+#   }
+#   rule {
+#     type    = "in"
+#     action  = "ACCEPT"
+#     source  = "10.23.4.0/24"
+#     comment = "Caldera agents and reverse shells"
+#   }
+#   rule {
+#     type    = "in"
+#     action  = "ACCEPT"
+#     source  = "192.168.1.0/24"
+#     comment = "Workstation access"
+#   }
+# }
