@@ -1,0 +1,18 @@
+[Unit]
+Description=Caldera server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=caldera
+Group=caldera
+WorkingDirectory={{ caldera_dir }}
+ExecStart={{ caldera_venv }}/bin/python server.py -P {{ caldera_plugins | join(",") }}
+# Trap: Caldera 5.3.0 saves its data only on SIGINT. The default SIGTERM loses it.
+KillSignal=SIGINT
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Caldera agent on this machine
+After=caldera.service
+Wants=caldera.service
+
+[Service]
+User={{ ansible_user }}
+WorkingDirectory={{ sandcat_dir }}
+# Its own group, so operations on the group "red" do not run on this machine.
+ExecStart={{ sandcat_dir }}/sandcat -server http://127.0.0.1:8888 -group kali -paw {{ inventory_hostname }}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

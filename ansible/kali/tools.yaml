@@ -1,0 +1,319 @@
+- name: Install ARTEX and Caldera on the attacker VM
+  hosts: kali
+  become: true
+  vars:
+    artex_version: v0.7.3.1
+    artex_compose_sha256: f0d3408f51ed9baafd1ca4cb18787c9a2a2461383db11168b1ad12f977dc09fe
+    artex_dir: /opt/artex
+
+    caldera_commit: b24f6e7a99cab19cbf417009bda9b9c6c81abc31 # 5.3.0
+    caldera_dir: /opt/caldera
+    caldera_home: /opt/caldera-home
+    caldera_venv: /opt/caldera-venv
+    sandcat_dir: /opt/sandcat
+    # server.py otherwise imports every directory in plugins/, and builder then
+    # errors on the missing python docker module. This is the default set plus magma (the UI).
+    caldera_plugins:
+      - access
+      - atomic
+      - compass
+      - debrief
+      - fieldmanual
+      - magma
+      - manx
+      - response
+      - sandcat
+      - stockpile
+      - training
+
+    # Caldera 5.3.0 pins packages that do not support the Python 3.14 in Kali.
+    python_url: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz
+    python_sha256: ef9f5f57239a37e2b2cb0d8b46224e0d42726a6cf052eb66031674138bc35388
+    python_dir: /opt/caldera-python
+
+    # Generated on the first run and kept on this workstation. Git ignores credentials/.
+    credentials: "{{ playbook_dir }}/credentials"
+    password_rules: length=32 chars=ascii_letters,digits
+    artex_db_password: "{{ lookup('ansible.builtin.password', credentials ~ '/artex_db ' ~ password_rules) }}"
+    artex_runner_token: "{{ lookup('ansible.builtin.password', credentials ~ '/artex_runner_token ' ~ password_rules) }}"
+    caldera_red_password: "{{ lookup('ansible.builtin.password', credentials ~ '/caldera_red ' ~ password_rules) }}"
+    caldera_blue_password: "{{ lookup('ansible.builtin.password', credentials ~ '/caldera_blue ' ~ password_rules) }}"
+    caldera_api_key_red: "{{ lookup('ansible.builtin.password', credentials ~ '/caldera_api_key_red ' ~ password_rules) }}"
+    caldera_api_key_blue: "{{ lookup('ansible.builtin.password', credentials ~ '/caldera_api_key_blue ' ~ password_rules) }}"
+    caldera_crypt_salt: "{{ lookup('ansible.builtin.password', credentials ~ '/caldera_crypt_salt ' ~ password_rules) }}"
+    caldera_encryption_key: "{{ lookup('ansible.builtin.password', credentials ~ '/caldera_encryption_key ' ~ password_rules) }}"
+    caldera_ftp_password: "{{ lookup('ansible.builtin.password', credentials ~ '/caldera_ftp ' ~ password_rules) }}"
+    caldera_ssh_password: "{{ lookup('ansible.builtin.password', credentials ~ '/caldera_ssh ' ~ password_rules) }}"
+
+  tasks:
+    - name: Install the packages that both tools need
+      ansible.builtin.apt:
+        name:
+          - acl # lets Ansible run tasks as the caldera user
+          - docker.io
+          - docker-compose
+          - gcc
+          - git
+          - golang-go # lets Caldera compile agents
+        state: present
+        update_cache: true
+      tags: [artex, caldera]
+
+    - name: Start Docker now and at boot
+      ansible.builtin.systemd_service:
+        name: docker.service
+        enabled: true
+        state: started
+      tags: [artex, caldera]
+
+    - name: Install ARTEX
+      tags: artex
+      block:
+        - name: Create the ARTEX directory
+          ansible.builtin.file:
+            path: "{{ artex_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Download the ARTEX Compose file
+          ansible.builtin.get_url:
+            url: https://raw.githubusercontent.com/BaaRai/ARTEX/{{ artex_version }}/docker-compose.ghcr.yml
+            dest: "{{ artex_dir }}/docker-compose.ghcr.yml"
+            checksum: sha256:{{ artex_compose_sha256 }}
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Restart ARTEX
+
+        - name: Write the ARTEX settings
+          ansible.builtin.template:
+            src: artex.env.j2
+            dest: "{{ artex_dir }}/.env"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+          notify: Restart ARTEX
+
+        # Trap: without the build-only profile the worker images are missing and the first task fails.
+        - name: Pull the ARTEX images
+          community.docker.docker_compose_v2_pull:
+            project_src: "{{ artex_dir }}"
+            files: [docker-compose.ghcr.yml]
+            profiles: [build-only]
+            policy: missing
+
+        - name: Install the ARTEX service
+          ansible.builtin.template:
+            src: artex.service.j2
+            dest: /etc/systemd/system/artex.service
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Restart ARTEX
+
+        - name: Start ARTEX now and at boot
+          ansible.builtin.systemd_service:
+            name: artex.service
+            enabled: true
+            state: started
+            daemon_reload: true
+
+    - name: Install Caldera
+      tags: caldera
+      block:
+        - name: Create the Caldera user
+          ansible.builtin.user:
+            name: caldera
+            system: true
+            home: "{{ caldera_home }}"
+            shell: /usr/sbin/nologin
+          register: caldera_user
+
+        - name: Create the Caldera directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: caldera
+            group: caldera
+            mode: "0750"
+          loop:
+            - "{{ caldera_home }}"
+            - "{{ caldera_dir }}"
+            - "{{ caldera_venv }}"
+
+        - name: Create the Python directory
+          ansible.builtin.file:
+            path: "{{ python_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Download Python 3.11
+          ansible.builtin.get_url:
+            url: "{{ python_url }}"
+            dest: "{{ python_dir }}/python.tar.gz"
+            checksum: sha256:{{ python_sha256 }}
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Unpack Python 3.11
+          ansible.builtin.unarchive:
+            src: "{{ python_dir }}/python.tar.gz"
+            dest: "{{ python_dir }}"
+            remote_src: true
+            owner: root
+            group: root
+            extra_opts: [--strip-components=1]
+            creates: "{{ python_dir }}/bin/python3.11"
+
+        # Trap: Caldera rewrites tracked files in conf/ when it stops, so updating an existing clone would fail.
+        - name: Clone Caldera and its plugins
+          ansible.builtin.git:
+            repo: https://github.com/apache/caldera.git
+            dest: "{{ caldera_dir }}"
+            version: "{{ caldera_commit }}"
+            recursive: true
+            update: false
+          become_user: caldera
+
+        - name: Install the Python packages
+          ansible.builtin.pip:
+            requirements: "{{ caldera_dir }}/{{ item }}"
+            virtualenv: "{{ caldera_venv }}"
+            virtualenv_command: "{{ python_dir }}/bin/python3.11 -m venv"
+          environment:
+            CC: gcc
+            # Stockpile's donut-shellcode is old C that GCC 14+ rejects by default.
+            CFLAGS: -Wno-error=incompatible-pointer-types -Wno-error=int-conversion
+          become_user: caldera
+          loop:
+            - requirements.txt
+            - plugins/stockpile/requirements.txt
+
+        - name: Build the web interface
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - --rm
+              - --user={{ caldera_user.uid }}:{{ caldera_user.group }}
+              - --env=HOME=/tmp
+              - --volume={{ caldera_dir }}:/caldera
+              - --workdir=/caldera/plugins/magma
+              - node:23 # same as the Dockerfile of Caldera 5.3.0
+              - sh
+              - -c
+              - npm install && npm run build
+            creates: "{{ caldera_dir }}/plugins/magma/dist/index.html"
+
+        # Caldera rewrites this file when it stops, so only the first run writes it.
+        - name: Write the Caldera settings
+          ansible.builtin.template:
+            src: caldera-local.yml.j2
+            dest: "{{ caldera_dir }}/conf/local.yml"
+            owner: caldera
+            group: caldera
+            mode: "0600"
+            force: false
+          no_log: true
+
+        - name: Install the Caldera service
+          ansible.builtin.template:
+            src: caldera.service.j2
+            dest: /etc/systemd/system/caldera.service
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Restart Caldera
+
+        - name: Start Caldera now and at boot
+          ansible.builtin.systemd_service:
+            name: caldera.service
+            enabled: true
+            state: started
+            daemon_reload: true
+
+        # The first start also downloads the Atomic Red Team library.
+        - name: Wait for Caldera
+          ansible.builtin.uri:
+            url: http://127.0.0.1:8888/api/v2/health
+            headers:
+              KEY: "{{ caldera_api_key_red }}"
+          register: caldera_health
+          until: caldera_health.status == 200
+          retries: 60
+          delay: 10
+          no_log: true
+
+        - name: Create the Sandcat directory
+          ansible.builtin.file:
+            path: "{{ sandcat_dir }}"
+            state: directory
+            owner: "{{ ansible_user }}"
+            group: "{{ ansible_user }}"
+            mode: "0755"
+
+        - name: Download the Sandcat agent from Caldera
+          ansible.builtin.uri:
+            url: http://127.0.0.1:8888/file/download
+            method: POST
+            headers:
+              file: sandcat.go
+              platform: linux
+              architecture: amd64
+            dest: "{{ sandcat_dir }}/sandcat"
+            creates: "{{ sandcat_dir }}/sandcat"
+            owner: "{{ ansible_user }}"
+            group: "{{ ansible_user }}"
+            mode: "0755"
+            timeout: 300
+
+        - name: Install the Sandcat service
+          ansible.builtin.template:
+            src: sandcat.service.j2
+            dest: /etc/systemd/system/sandcat.service
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Restart Sandcat
+
+        - name: Start Sandcat now and at boot
+          ansible.builtin.systemd_service:
+            name: sandcat.service
+            enabled: true
+            state: started
+            daemon_reload: true
+
+  handlers:
+    - name: Restart ARTEX
+      ansible.builtin.systemd_service:
+        name: artex.service
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart Caldera
+      ansible.builtin.systemd_service:
+        name: caldera.service
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart Sandcat
+      ansible.builtin.systemd_service:
+        name: sandcat.service
+        state: restarted
+        daemon_reload: true
+
+  post_tasks:
+    - name: Check that ARTEX answers
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8787/api/health
+      register: artex_health
+      until: artex_health.status == 200
+      retries: 30
+      delay: 5
+      tags: artex
