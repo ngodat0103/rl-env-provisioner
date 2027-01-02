@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+root=$(git rev-parse --show-toplevel)
+remote=$1
+
+command -v gitleaks >/dev/null || {
+    echo "Blocked: gitleaks is not installed. Run: sudo apt install gitleaks" >&2
+    exit 1
+}
+
+while read -r _ local_sha _ _; do
+    case $local_sha in *[!0]*) ;; *) continue ;; esac
+
+    range="$local_sha --not --remotes=$remote"
+    # shellcheck disable=SC2086
+    git -c core.quotePath=false log -m --format= --name-only --diff-filter=d $range | "$root/.githooks/blocked-files.sh"
+    gitleaks detect --redact --no-banner --verbose --source "$root" --config "$root/.gitleaks.toml" --log-opts="$range" </dev/null
+done

@@ -1,0 +1,10 @@
+title = "rl-env-provisioner"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "kubeconfig-client-key"
+description = "Client private key in a kubeconfig"
+regex = '''client-key-data:\s*["']?([A-Za-z0-9+/=]{40,})'''
+keywords = ["client-key-data"]

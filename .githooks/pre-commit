@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+root=$(git rev-parse --show-toplevel)
+
+command -v gitleaks >/dev/null || {
+    echo "Blocked: gitleaks is not installed. Run: sudo apt install gitleaks" >&2
+    exit 1
+}
+
+git -c core.quotePath=false diff --cached --name-only --diff-filter=d | "$root/.githooks/blocked-files.sh"
+gitleaks protect --staged --redact --no-banner --verbose --source "$root" --config "$root/.gitleaks.toml"
