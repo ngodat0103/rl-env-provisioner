@@ -121,6 +121,11 @@ resource "proxmox_virtual_environment_vm" "ubuntu" {
   serial_device {}
 
   depends_on = [proxmox_sdn_applier.rl_env]
+
+  # VMs are started and stopped by hand.
+  lifecycle {
+    ignore_changes = [started]
+  }
 }
 
 output "vm_ips" {
@@ -213,6 +218,11 @@ resource "proxmox_virtual_environment_vm" "kali" {
   }
 
   depends_on = [proxmox_sdn_applier.red]
+
+  # VMs are started and stopped by hand.
+  lifecycle {
+    ignore_changes = [started]
+  }
 }
 
 # Isolation for kali-0. Uncomment and apply when its tools are ready.
