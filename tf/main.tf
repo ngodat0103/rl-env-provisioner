@@ -68,7 +68,7 @@ resource "proxmox_virtual_environment_vm" "ubuntu" {
   name            = each.key
   node_name       = local.node_name
   tags            = each.value.tags
-  on_boot         = true
+  on_boot         = false
   stop_on_destroy = true
 
   cpu {
@@ -207,10 +207,6 @@ resource "proxmox_virtual_environment_vm" "kali" {
   network_device {
     bridge   = proxmox_sdn_vnet.red.id
     firewall = true
-  }
-  vga {
-    type   = "qxl" # SPICE, for copy and paste with the workstation
-    memory = 32
   }
   operating_system {
     type = "l26"
